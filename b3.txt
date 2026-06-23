@@ -1,0 +1,198 @@
+1. Phân tích lỗ hổng của code ban đầu
+Đoạn code chứa nhiều vấn đề nghiêm trọng:
+Không kiểm tra null, dữ liệu rỗng.
+Có thể xảy ra NullPointerException khi không tìm thấy sản phẩm.
+Không kiểm tra tồn kho trước khi trừ số lượng.
+Có thể tạo tồn kho âm.
+Không xử lý lỗi từ Payment Gateway.
+Không có cơ chế rollback khi thanh toán thất bại.
+Không sử dụng @Transactional, vi phạm tính ACID.
+Không ghi log phục vụ vận hành và debug.
+Không có đối tượng kết quả chuẩn trả về.
+Không có Unit Test.
+2. Chuỗi Prompt Refinement (3 vòng)
+Vòng 1 - Robustness
+Bạn là Senior Java Backend Engineer.
+Hãy refactor đoạn code OrderPlacementService.
+Yêu cầu:
+
+Kiểm tra dữ liệu đầu vào:
+Order không được null.
+Danh sách sản phẩm không được rỗng.
+Kiểm tra tồn kho:
+Nếu không tìm thấy sản phẩm -> ProductNotFoundException.
+Nếu số lượng tồn kho không đủ -> OutOfStockException.
+Xử lý thanh toán:
+Bọc Payment Gateway trong try-catch.
+Nếu thanh toán thất bại -> PaymentFailedException.
+Sử dụng custom exception rõ ràng.
+Giải thích các thay đổi đã thực hiện.
+Trả về mã nguồn Java hoàn chỉnh.
+Vòng 2 - Maintainability & Clean Code
+Tiếp tục cải tiến mã nguồn ở vòng trước.
+Yêu cầu:
+Chuyển sang Spring Boot chuẩn doanh nghiệp.
+Thêm @Service.
+Thêm @Transactional.
+Đảm bảo:
+Nếu thanh toán lỗi thì rollback toàn bộ giao dịch.
+Số lượng tồn kho được hoàn trả.
+Sử dụng Lombok:
+@RequiredArgsConstructor
+@Slf4j
+Ghi log:
+INFO: bắt đầu đặt hàng, kiểm tra kho, thanh toán thành công, lưu đơn hàng thành công.
+ERROR: hết hàng, lỗi thanh toán, lỗi hệ thống.
+Tuân thủ Clean Code:
+Tách method nhỏ.
+Đặt tên rõ ràng.
+
+Trả về mã nguồn hoàn chỉnh sau khi refactor.
+Vòng 3 - Context-specific Tuning
+Tiếp tục cải tiến mã nguồn ở vòng trước.
+Yêu cầu:
+Trả về đối tượng:
+OrderPlacementResult
+gồm:
+orderId
+status
+message
+Sinh đầy đủ:
+OrderPlacementService
+OrderPlacementResult
+Exception classes
+Viết JUnit 5 + Mockito Test.
+
+Test case:
+paymentShouldRollbackWhenGatewayFails()
+Kiểm tra:
+PaymentFailedException được ném ra.
+orderRepository.save() không được gọi.
+Transaction bị rollback.
+verify() đầy đủ bằng Mockito.
+Giải thích cách kiểm thử rollback.
+
+Trả về mã nguồn production-ready hoàn chỉnh.
+
+3. Minh chứng phản hồi AI (lượt cuối)
+OrderPlacementResult
+@Data
+@Builder
+@AllArgsConstructor
+@NoArgsConstructor
+public class OrderPlacementResult {
+    private Long orderId;
+    private String status;
+    private String message;
+}
+OrderPlacementService
+@Service
+@Transactional
+@Slf4j
+@RequiredArgsConstructor
+public class OrderPlacementService {
+    private final InventoryRepository inventoryRepository;
+    private final PaymentGateway paymentGateway;
+    private final OrderRepository orderRepository;
+
+    public OrderPlacementResult placeOrder(Order order) {
+        validateOrder(order);
+        log.info("Start placing order {}", order.getId());
+        reserveInventory(order);
+        processPayment(order);
+        Order savedOrder = orderRepository.save(order);
+        log.info("Order {} saved successfully",
+                savedOrder.getId());
+        return OrderPlacementResult.builder()
+                .orderId(savedOrder.getId())
+                .status("SUCCESS")
+                .message("Order placed successfully")
+                .build();
+    }
+
+    private void validateOrder(Order order) {
+        if (order == null) {
+            throw new IllegalArgumentException(
+                    "Order must not be null");
+        }
+        if (order.getItems() == null
+                || order.getItems().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Order items must not be empty");
+        }
+    }
+
+    private void reserveInventory(Order order) {
+        for (OrderItem item : order.getItems()) {
+            Product product =
+                    inventoryRepository
+                            .findById(item.getProductId())
+                            .orElseThrow(() ->
+                                    new ProductNotFoundException(
+                                            item.getProductId()));
+            if (product.getStock()
+                    < item.getQuantity()) {
+                log.error(
+                        "Out of stock for product {}",
+                        product.getId());
+                throw new OutOfStockException(
+                        product.getId());
+            }
+            product.setStock(
+                    product.getStock()
+                            - item.getQuantity());
+            inventoryRepository.save(product);
+        }
+    }
+
+    private void processPayment(Order order) {
+        try {
+
+            paymentGateway.charge(
+                    order.getCustomerId(),
+                    order.getTotalAmount());
+            log.info(
+                    "Payment success for order {}",
+                    order.getId());
+        } catch (Exception ex) {
+            log.error(
+                    "Payment failed for order {}",
+                    order.getId(),
+                    ex);
+            throw new PaymentFailedException(
+                    "Payment failed", ex);
+        }
+    }
+}
+JUnit Test
+@ExtendWith(MockitoExtension.class)
+class OrderPlacementServiceTest {
+    @Mock
+    private InventoryRepository inventoryRepository;
+    @Mock
+    private PaymentGateway paymentGateway;
+    @Mock
+    private OrderRepository orderRepository;
+    @InjectMocks
+    private OrderPlacementService service;
+    @Test
+    void paymentShouldRollbackWhenGatewayFails() {
+        Product product = new Product();
+        product.setId(1L);
+        product.setStock(10);
+        Order order = TestDataFactory.createOrder();
+        when(inventoryRepository.findById(1L))
+                .thenReturn(Optional.of(product));
+        doThrow(new RuntimeException("Gateway error"))
+                .when(paymentGateway)
+                .charge(any(), any());
+        assertThrows(
+                PaymentFailedException.class,
+                () -> service.placeOrder(order)
+        );
+        verify(orderRepository, never())
+                .save(any());
+        verify(paymentGateway, times(1))
+                .charge(any(), any());
+    }
+}
